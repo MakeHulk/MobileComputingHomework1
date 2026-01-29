@@ -1,6 +1,5 @@
 package com.example.composetutorial
 
-import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,22 +24,33 @@ import androidx.compose.ui.draw.clip
 import com.example.composetutorial.ui.theme.ComposeTutorialTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
+
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import kotlinx.serialization.Serializable
+import androidx.navigation.NavHostController
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             ComposeTutorialTheme {
-                Conversation(SampleData.conversationSample)
+                MyAppNavHost()
             }
 
         }
@@ -50,7 +60,7 @@ class MainActivity : ComponentActivity() {
 data class Message(val author: String, val body: String)
 
 @Composable
-fun MessageCard(msg : Message) {
+fun MessageCard(msg : Message, onNavigateToProfile: () -> Unit) {
     Row(modifier = Modifier.padding(all = 8.dp)) {
         Image(
             painter = painterResource(R.drawable.profile_picture),
@@ -60,6 +70,7 @@ fun MessageCard(msg : Message) {
                 .size(40.dp)
                 .clip(CircleShape)
                 .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                .clickable(onClick = onNavigateToProfile)
         )
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -82,7 +93,9 @@ fun MessageCard(msg : Message) {
                 shape = MaterialTheme.shapes.medium,
                 shadowElevation = 1.dp,
                 color = surfaceColor,
-                modifier = Modifier.animateContentSize().padding(1.dp)
+                modifier = Modifier
+                    .animateContentSize()
+                    .padding(1.dp)
             ) {
                 Text(
                     text = msg.body,
@@ -96,27 +109,104 @@ fun MessageCard(msg : Message) {
     }
 }
 
-@Preview(name = "Light Mode")
-@Preview(
-    uiMode = Configuration.UI_MODE_NIGHT_YES,
-    showBackground = true,
-    name = "Dark Mode"
-)
+@Serializable
+object Conversation
+
 @Composable
-fun PreviewMessageCard() {
-    ComposeTutorialTheme {
-        Surface {
-            MessageCard(
-                Message("Funny monke", "Hello, human! I am monke and I am funny."))
+fun MyAppNavHost(
+    modifier: Modifier = Modifier,
+    navController: NavHostController = rememberNavController(),
+) {
+    NavHost(
+        modifier = modifier,
+        navController = navController,
+        startDestination = Conversation
+    ) {
+        composable<Conversation> {
+            Conversation(
+                messages=SampleData.conversationSample,
+                onNavigateToProfile = { author ->
+                    navController.navigate("profile/$author")
+                }
+            )
+        }
+        composable(
+            route = "profile/{author}"
+        ) { backStackEntry ->
+            val author: String = backStackEntry.arguments?.getString("author") ?: "Unknown"
+            ProfileScreen(
+                onNavigateToConversation = {
+                    navController.navigate(route = Conversation)
+                    { popUpTo(Conversation) { inclusive = true } }
+                },
+                author = author
+            )
         }
     }
 }
 
 @Composable
-fun Conversation(messages: List<Message>) {
+fun ProfileScreen(
+    author: String,
+    onNavigateToConversation: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+
+    ){
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ){
+        Text(
+            text = "$author's profile",
+            color = MaterialTheme.colorScheme.secondary,
+            style = MaterialTheme.typography.titleLarge
+        )
+        Spacer(modifier = Modifier.height(32.dp))
+        Image(
+            painter = painterResource(R.drawable.profile_picture),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center,
+            modifier = Modifier
+                .size(200.dp)
+                .clip(CircleShape)
+                .border(3.dp, MaterialTheme.colorScheme.primary, CircleShape)
+        )
+        }
+
+        Button(onClick = onNavigateToConversation,
+            modifier = Modifier
+                .padding(30.dp)
+                .align(alignment = Alignment.BottomCenter)
+        ) {
+            Text(
+                text = "Go back to conversation"
+            )
+        }
+    }
+}
+
+@Preview
+@Composable
+fun PreviewProfileScreen() {
+    ComposeTutorialTheme {
+        ProfileScreen(onNavigateToConversation = { }, author = "Unknown")
+    }
+}
+
+@Composable
+fun Conversation(messages: List<Message>, onNavigateToProfile: (String) -> Unit) {
     LazyColumn {
         items(messages) { message ->
-            MessageCard(message)
+            MessageCard(message) {
+                onNavigateToProfile(message.author)
+            }
         }
     }
 }
@@ -125,7 +215,7 @@ fun Conversation(messages: List<Message>) {
 @Composable
 fun PreviewConversation() {
     ComposeTutorialTheme {
-        Conversation(SampleData.conversationSample)
+        Conversation(messages = SampleData.conversationSample, onNavigateToProfile = { } )
     }
 }
 
