@@ -1,8 +1,13 @@
 package com.example.composetutorial
 
+import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
@@ -17,8 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
 import com.example.composetutorial.ui.theme.ComposeTutorialTheme
@@ -31,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,13 +48,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
 import androidx.navigation.NavHostController
+import coil3.compose.rememberAsyncImagePainter
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             ComposeTutorialTheme {
-                MyAppNavHost()
+                val applicationContext = applicationContext
+                MyAppNavHost(applicationContext)
             }
 
         }
@@ -60,10 +68,13 @@ class MainActivity : ComponentActivity() {
 data class Message(val author: String, val body: String)
 
 @Composable
-fun MessageCard(msg : Message, onNavigateToProfile: () -> Unit) {
+fun MessageCard(applicationContext: Context, msg : Message, profilePictureUri: Uri, onNavigateToProfile: () -> Unit) {
+    var author: String by remember {
+        mutableStateOf(loadAuthorName(applicationContext))
+    }
     Row(modifier = Modifier.padding(all = 8.dp)) {
         Image(
-            painter = painterResource(R.drawable.profile_picture),
+            painter = rememberAsyncImagePainter(profilePictureUri),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -82,7 +93,7 @@ fun MessageCard(msg : Message, onNavigateToProfile: () -> Unit) {
 
         Column(modifier = Modifier.clickable { isExpanded = !isExpanded}) {
             Text(
-                text = msg.author,
+                text = author,
                 color = MaterialTheme.colorScheme.secondary,
                 style = MaterialTheme.typography.titleSmall
             )
@@ -112,11 +123,16 @@ fun MessageCard(msg : Message, onNavigateToProfile: () -> Unit) {
 @Serializable
 object Conversation
 
+@Serializable
+object Profile
+
 @Composable
 fun MyAppNavHost(
+    applicationContext: Context,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
+    var profilePictureUri: Uri by remember { mutableStateOf(loadProfilePicture(applicationContext))}
     NavHost(
         modifier = modifier,
         navController = navController,
@@ -125,30 +141,34 @@ fun MyAppNavHost(
         composable<Conversation> {
             Conversation(
                 messages=SampleData.conversationSample,
-                onNavigateToProfile = { author ->
-                    navController.navigate("profile/$author")
-                }
+                onNavigateToProfile = {
+                    navController.navigate(Profile)
+                },
+                applicationContext,
+                profilePictureUri
             )
         }
-        composable(
-            route = "profile/{author}"
-        ) { backStackEntry ->
-            val author: String = backStackEntry.arguments?.getString("author") ?: "Unknown"
+        composable<Profile> {
             ProfileScreen(
+                applicationContext,
                 onNavigateToConversation = {
                     navController.navigate(route = Conversation)
                     { popUpTo(Conversation) { inclusive = true } }
                 },
-                author = author
-            )
+                profilePictureUri
+            ) { changedProfilePicture ->
+                profilePictureUri = changedProfilePicture
+            }
         }
     }
 }
 
 @Composable
 fun ProfileScreen(
-    author: String,
+    applicationContext: Context,
     onNavigateToConversation: () -> Unit,
+    profilePictureUri: Uri,
+    onChangedProfilePicture: (Uri) -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -162,23 +182,20 @@ fun ProfileScreen(
                 .align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
         ){
-        Text(
-            text = "$author's profile",
-            color = MaterialTheme.colorScheme.secondary,
-            style = MaterialTheme.typography.titleLarge
-        )
-        Spacer(modifier = Modifier.height(32.dp))
-        Image(
-            painter = painterResource(R.drawable.profile_picture),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.Center,
-            modifier = Modifier
-                .size(200.dp)
-                .clip(CircleShape)
-                .border(3.dp, MaterialTheme.colorScheme.primary, CircleShape)
-        )
+
+            ImagePicker(
+                applicationContext,
+                profilePictureUri
+            ) { changedProfilePicture ->
+                onChangedProfilePicture(changedProfilePicture)
+            }
+
+            Spacer(modifier = Modifier.height(32.dp))
+
+            InputTextField(applicationContext)
         }
+
+
 
         Button(onClick = onNavigateToConversation,
             modifier = Modifier
@@ -189,35 +206,103 @@ fun ProfileScreen(
                 text = "Go back to conversation"
             )
         }
+
     }
 }
 
-@Preview
-@Composable
-fun PreviewProfileScreen() {
-    ComposeTutorialTheme {
-        ProfileScreen(onNavigateToConversation = { }, author = "Unknown")
+fun saveProfilePicture(applicationContext: Context, profilePictureUri: Uri) {
+    val filename = "profile_picture"
+    val file = File(applicationContext.filesDir, filename)
+    val resolver = applicationContext.contentResolver
+    resolver.openInputStream(profilePictureUri).use { inputStream ->
+        FileOutputStream(file).use { outputStream ->
+            inputStream?.copyTo(outputStream)
+        }
+    }
+}
+
+fun saveName(applicationContext: Context, newName: String) {
+    val filename = "author"
+    applicationContext.openFileOutput(filename, Context.MODE_PRIVATE).use {
+        it.write(newName.toByteArray())
+    }
+}
+
+fun loadAuthorName(applicationContext: Context): String {
+    val filename = "author"
+    return try {
+        applicationContext.openFileInput(filename).bufferedReader().use { it.readText().replace("\n", "") }
+    } catch (_: Exception){
+        "author"
+    }
+}
+
+fun loadProfilePicture(applicationContext: Context): Uri {
+    val filename = "profile_picture"
+    return try {
+        val file = File(applicationContext.filesDir, filename)
+        Uri.fromFile(file)
+    } catch (_: Exception){
+        Uri.EMPTY
     }
 }
 
 @Composable
-fun Conversation(messages: List<Message>, onNavigateToProfile: (String) -> Unit) {
+fun InputTextField(applicationContext: Context) {
+
+    var author: String by remember {
+        mutableStateOf(loadAuthorName(applicationContext))
+    }
+    OutlinedTextField(
+        value = author,
+        onValueChange = { newAuthor ->
+            author = newAuthor
+            saveName(applicationContext, newAuthor)
+        },
+        label = { Text("Change username") },
+    )
+}
+
+@Composable
+fun ImagePicker(
+        applicationContext: Context,
+        profilePictureUri: Uri,
+        onChangedProfilePicture: (Uri) -> Unit
+    ) {
+    val pickMedia = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) {
+            onChangedProfilePicture(uri)
+            saveProfilePicture(applicationContext, uri)
+        }
+    }
+
+    Image(
+        painter = rememberAsyncImagePainter(profilePictureUri),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        alignment = Alignment.Center,
+        modifier = Modifier
+            .size(200.dp)
+            .clip(CircleShape)
+            .border(3.dp, MaterialTheme.colorScheme.primary, CircleShape)
+            .clickable(onClick = {
+                pickMedia.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+            })
+    )
+}
+
+
+@Composable
+fun Conversation(messages: List<Message>, onNavigateToProfile: (String) -> Unit, applicationContext: Context, profilePictureUri: Uri) {
     LazyColumn {
         items(messages) { message ->
-            MessageCard(message) {
+            MessageCard(applicationContext, message, profilePictureUri) {
                 onNavigateToProfile(message.author)
             }
         }
     }
 }
 
-@Preview
-@Composable
-fun PreviewConversation() {
-    ComposeTutorialTheme {
-        Conversation(messages = SampleData.conversationSample, onNavigateToProfile = { } )
-    }
-}
 
 object SampleData {
     // Sample conversation data
