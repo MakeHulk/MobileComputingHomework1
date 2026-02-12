@@ -1,12 +1,21 @@
 package com.example.composetutorial
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -42,6 +51,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -52,15 +66,32 @@ import coil3.compose.rememberAsyncImagePainter
 import java.io.File
 import java.io.FileOutputStream
 
+private const val CHANNEL_ID = "notification_channel"
+
 class MainActivity : ComponentActivity() {
+    private lateinit var gyroscope: MeasurableSensor
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        gyroscope = Gyroscope(applicationContext)
+        createNotificationChannel(context = this)
+        gyroscope.startListening()
+        gyroscope.setOnSensorValuesChangedListener { values ->
+            val x = values[0]
+            val y = values[1]
+            val z = values[2]
+            run { if (x > 1 || y > 1 || z > 1){
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    showSimpleNotificationOpenActivity(applicationContext, "Click here to open the conversation")
+                }
+            }
+            }
+        }
+        enableEdgeToEdge()
         setContent {
             ComposeTutorialTheme {
                 val applicationContext = applicationContext
                 MyAppNavHost(applicationContext)
             }
-
         }
     }
 }
@@ -127,6 +158,55 @@ object Conversation
 object Profile
 
 @Composable
+fun NotificationButton() {
+    val context = LocalContext.current
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            showSimpleNotificationOpenActivity(context, "You have allowed notifications for this app.\n You sure that's a good idea?")
+        } else {
+            // no permission
+        }
+    }
+    Button(onClick = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
+                showSimpleNotificationOpenActivity(context, "Stop clicking me, you already have notifications enabled!")
+            } else {
+                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }) {
+        Text("Enable notifications")
+    }
+}
+
+fun showSimpleNotificationOpenActivity(context: Context, content: String) {
+    val intent = Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+    }
+    val pendingIntent = PendingIntent.getActivity(
+        context,
+        0,
+        intent,
+        PendingIntent.FLAG_IMMUTABLE
+    )
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle("Epic Example App")
+        .setContentText(content)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setContentIntent(pendingIntent)
+        .setAutoCancel(true)
+    if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+        NotificationManagerCompat.from(context).notify(101, builder.build())
+    }
+}
+@Composable
 fun MyAppNavHost(
     applicationContext: Context,
     modifier: Modifier = Modifier,
@@ -183,6 +263,10 @@ fun ProfileScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ){
 
+            NotificationButton()
+
+            Spacer(modifier = Modifier.height(32.dp))
+
             ImagePicker(
                 applicationContext,
                 profilePictureUri
@@ -208,6 +292,20 @@ fun ProfileScreen(
         }
 
     }
+}
+
+fun createNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val name = "Homework 4 notification"
+        val descriptionText = "This channel is used for general alerts"
+        val importance = NotificationManager.IMPORTANCE_DEFAULT
+        val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
+            description = descriptionText
+        }
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.createNotificationChannel(channel)
+    }
+
 }
 
 fun saveProfilePicture(applicationContext: Context, profilePictureUri: Uri) {
