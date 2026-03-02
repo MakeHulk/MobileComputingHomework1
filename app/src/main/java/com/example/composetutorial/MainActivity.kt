@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -46,10 +47,13 @@ import androidx.compose.ui.draw.clip
 import com.example.composetutorial.ui.theme.ComposeTutorialTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.scale
@@ -78,6 +83,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
 import androidx.navigation.NavHostController
+import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.delay
 import java.io.File
@@ -325,7 +331,6 @@ private suspend fun Context.getCameraProvider(): ProcessCameraProvider = suspend
 }
 
 private fun captureImage(imageCapture: ImageCapture, context: Context) {
-
     val name = "CameraX_${System.currentTimeMillis()}.jpg"
     val contentValue = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -361,20 +366,17 @@ private fun captureImage(imageCapture: ImageCapture, context: Context) {
 fun CameraScreen(
     onNavigateToProfile: () -> Unit,) {
     val context = LocalContext.current
-
     val lifecycleOwner = LocalLifecycleOwner.current
-
     val previewView = remember { PreviewView(context) }
-
     val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
-
     val preview = Preview.Builder().build()
-
     val imageCapture = remember { ImageCapture.Builder().build() }
+
+    var photos by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var showGallery by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val cameraProvider = context.getCameraProvider()
-
         try {
             cameraProvider.unbindAll()
             cameraProvider.bindToLifecycle(
@@ -383,49 +385,140 @@ fun CameraScreen(
                 preview,
                 imageCapture
             )
-
             preview.surfaceProvider = previewView.surfaceProvider
-
         } catch (e: Exception) {
             Toast.makeText(context, e.message, Toast.LENGTH_SHORT).show()
         }
-
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize()
-        )
+    photos = fetchMediaFiles(context)
 
-        Row {
-            Button(
-                onClick = {captureImage(imageCapture, context)},
-            ) {
-                Text(text = "Take photo")
+    if (showGallery) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (photos.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("No photos yet")
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 128.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(8.dp)
+                ) {
+                    items(photos.size) { index ->
+                        AsyncImage(
+                            model = photos[index],
+                            contentDescription = "Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.padding(4.dp)
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(100.dp))
-        }
-    }
 
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Button(onClick = onNavigateToProfile,
-            modifier = Modifier
-                .padding(30.dp)
+            Button(
+                onClick = { showGallery = false },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+            ) {
+                Text("Back to Camera")
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Text(
-                text = "Back to profile"
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize()
             )
+
+            Row(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Button(
+                    onClick = {
+                        captureImage(imageCapture, context)
+                    }
+                ) {
+                    Text("Take Photo")
+                }
+
+                Spacer(modifier = Modifier.width(16.dp))
+
+                Button(onClick = { showGallery = true }) {
+                    Text("View Gallery")
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopStart
+
+        ) {
+            Button(
+                onClick = onNavigateToProfile,
+                modifier = Modifier
+                    .padding(16.dp)
+            ) {
+                Text("Back to profile")
+            }
         }
     }
-
 }
+
+fun fetchMediaFiles(context: Context): List<Uri> {
+    val mediaList = mutableListOf<Uri>()
+
+    val projection = arrayOf(
+        MediaStore.Files.FileColumns._ID,
+        MediaStore.Files.FileColumns.DISPLAY_NAME,
+        MediaStore.Files.FileColumns.MIME_TYPE,
+        MediaStore.Files.FileColumns.DATE_ADDED
+    )
+
+    val selection = "(${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND (${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?)"
+    val selectionArgs = arrayOf(
+        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+        "%Pictures/Final Project Camera%"
+    )
+
+    val sortOrder = "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+
+    val queryUri = MediaStore.Files.getContentUri("external")
+
+    val cursor = context.contentResolver.query(
+        queryUri,
+        projection,
+        selection,
+        selectionArgs,
+        sortOrder
+    )
+
+    cursor?.use {
+        val idColumn = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+
+        while (it.moveToNext()) {
+            val id = it.getLong(idColumn)
+
+            val contentUri: Uri = ContentUris.withAppendedId(queryUri, id)
+
+            mediaList.add(contentUri)
+        }
+    }
+    return mediaList
+}
+
 
 
 @Composable
