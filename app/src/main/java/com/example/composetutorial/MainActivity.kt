@@ -4,21 +4,31 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
+import android.view.animation.OvershootInterpolator
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,17 +55,23 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigation.NavController
 
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -63,8 +79,11 @@ import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
 import androidx.navigation.NavHostController
 import coil3.compose.rememberAsyncImagePainter
+import kotlinx.coroutines.delay
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 private const val CHANNEL_ID = "notification_channel"
 
@@ -151,17 +170,57 @@ fun MessageCard(applicationContext: Context, msg : Message, profilePictureUri: U
     }
 }
 
+@Composable
+fun SplashScreen(navController: NavController) {
+    val scale = remember {
+        androidx.compose.animation.core.Animatable(0f)
+    }
+
+    LaunchedEffect(key1 = true) {
+        scale.animateTo(
+            targetValue = 0.7f,
+            animationSpec = tween(
+                durationMillis = 800,
+                easing = {
+                    OvershootInterpolator(4f).getInterpolation(it)
+                }))
+        delay(300L)
+        scale.animateTo(
+            targetValue = 4.0f,
+            animationSpec = tween(
+                durationMillis = 250,
+                easing = {
+                    OvershootInterpolator(1f).getInterpolation(it)
+                }))
+        navController.navigate(Conversation)
+        { popUpTo(splash_screen) { inclusive = true } }
+    }
+
+    Box(contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize()) {
+        Image(painter = painterResource(R.drawable.logo),
+            contentDescription = "Logo",
+            modifier = Modifier.scale(scale.value))
+    }
+}
+
+@Serializable
+object splash_screen
+
 @Serializable
 object Conversation
 
 @Serializable
 object Profile
 
+@Serializable
+object CameraScreen
+
 @Composable
 fun NotificationButton() {
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
+        contract = RequestPermission()
     ) { isGranted ->
         if (isGranted) {
             showSimpleNotificationOpenActivity(context, "You have allowed notifications for this app.\n You sure that's a good idea?")
@@ -196,7 +255,7 @@ fun showSimpleNotificationOpenActivity(context: Context, content: String) {
         PendingIntent.FLAG_IMMUTABLE
     )
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setSmallIcon(R.drawable.logo)
         .setContentTitle("Epic Example App")
         .setContentText(content)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -210,14 +269,17 @@ fun showSimpleNotificationOpenActivity(context: Context, content: String) {
 fun MyAppNavHost(
     applicationContext: Context,
     modifier: Modifier = Modifier,
-    navController: NavHostController = rememberNavController(),
+    navController: NavHostController = rememberNavController()
 ) {
     var profilePictureUri: Uri by remember { mutableStateOf(loadProfilePicture(applicationContext))}
     NavHost(
         modifier = modifier,
         navController = navController,
-        startDestination = Conversation
+        startDestination = splash_screen
     ) {
+        composable<splash_screen> {
+            SplashScreen(navController)
+        }
         composable<Conversation> {
             Conversation(
                 messages=SampleData.conversationSample,
@@ -235,18 +297,142 @@ fun MyAppNavHost(
                     navController.navigate(route = Conversation)
                     { popUpTo(Conversation) { inclusive = true } }
                 },
+                onNavigateToCameraPreview = {
+                    navController.navigate(route = CameraScreen)
+                },
                 profilePictureUri
             ) { changedProfilePicture ->
                 profilePictureUri = changedProfilePicture
             }
         }
+        composable<CameraScreen> {
+            CameraScreen(
+                onNavigateToProfile = {
+                    navController.navigate(route = Profile)
+                    { popUpTo(Profile) { inclusive = true } }
+                }
+            )
+        }
     }
 }
+
+private suspend fun Context.getCameraProvider(): ProcessCameraProvider = suspendCoroutine {
+    val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+
+    cameraProviderFuture.addListener({
+        it.resume(cameraProviderFuture.get())
+    }, ContextCompat.getMainExecutor(this))
+}
+
+private fun captureImage(imageCapture: ImageCapture, context: Context) {
+
+    val name = "CameraX_${System.currentTimeMillis()}.jpg"
+    val contentValue = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Final Project Camera")
+    }
+
+    val outOptions = ImageCapture.OutputFileOptions
+        .Builder(
+            context.contentResolver,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            contentValue
+        )
+        .build()
+
+    imageCapture.takePicture(
+        outOptions,
+        ContextCompat.getMainExecutor(context),
+        object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                Toast.makeText(context, "Image Saved!", Toast.LENGTH_SHORT).show()
+            }
+
+            override fun onError(exception: ImageCaptureException) {
+                Toast.makeText(context, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT)
+                    .show()
+            }
+        }
+    )
+}
+
+@Composable
+fun CameraScreen(
+    onNavigateToProfile: () -> Unit,) {
+    val context = LocalContext.current
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val previewView = remember { PreviewView(context) }
+
+    val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
+
+    val preview = Preview.Builder().build()
+
+    val imageCapture = remember { ImageCapture.Builder().build() }
+
+    LaunchedEffect(Unit) {
+        val cameraProvider = context.getCameraProvider()
+
+        try {
+            cameraProvider.unbindAll()
+            cameraProvider.bindToLifecycle(
+                lifecycleOwner,
+                cameraSelector,
+                preview,
+                imageCapture
+            )
+
+            preview.surfaceProvider = previewView.surfaceProvider
+
+        } catch (e: Exception) {
+            Toast.makeText(context, e.message, Toast.LENGTH_SHORT).show()
+        }
+
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        AndroidView(
+            factory = { previewView },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Row {
+            Button(
+                onClick = {captureImage(imageCapture, context)},
+            ) {
+                Text(text = "Take photo")
+            }
+            Spacer(modifier = Modifier.height(100.dp))
+        }
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Button(onClick = onNavigateToProfile,
+            modifier = Modifier
+                .padding(30.dp)
+        ) {
+            Text(
+                text = "Back to profile"
+            )
+        }
+    }
+
+}
+
 
 @Composable
 fun ProfileScreen(
     applicationContext: Context,
     onNavigateToConversation: () -> Unit,
+    onNavigateToCameraPreview: () -> Unit,
     profilePictureUri: Uri,
     onChangedProfilePicture: (Uri) -> Unit
 ) {
@@ -280,15 +466,29 @@ fun ProfileScreen(
         }
 
 
+        Box(modifier = Modifier.align(alignment = Alignment.BottomCenter).height(200.dp)) {
 
-        Button(onClick = onNavigateToConversation,
-            modifier = Modifier
-                .padding(30.dp)
-                .align(alignment = Alignment.BottomCenter)
-        ) {
-            Text(
-                text = "Go back to conversation"
-            )
+            Button(onClick = onNavigateToCameraPreview,
+                modifier = Modifier
+                    .padding(30.dp)
+                    .align(alignment = Alignment.TopCenter)
+            ) {
+                Text(
+                    text = "Open camera"
+                )
+            }
+
+            Spacer(modifier=Modifier.height(30.dp))
+
+            Button(onClick = onNavigateToConversation,
+                modifier = Modifier
+                    .padding(30.dp)
+                    .align(alignment = Alignment.BottomCenter)
+            ) {
+                Text(
+                    text = "Go back to conversation"
+                )
+            }
         }
 
     }
